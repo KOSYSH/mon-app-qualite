@@ -1,0 +1,78 @@
+name: SonarQube Analysis
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  sonarqube:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      SONAR_HOST_URL: ${{ github.event_name == 'push' && vars.SONAR_HOST_URL || '' }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: temurin
+          cache: maven
+
+      - name: Cache SonarQube packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.sonar/cache
+          key: ${{ runner.os }}-sonar
+
+      - name: Start isolated SonarQube
+        if: env.SONAR_HOST_URL == ''
+        run: docker compose up -d
+
+      - name: Build and analyze with isolated SonarQube
+        if: env.SONAR_HOST_URL == ''
+        env:
+          SONAR_HOST_URL: http://127.0.0.1:9000
+        run: |
+          ready=false
+          for attempt in {1..90}; do
+            if curl -fsS "$SONAR_HOST_URL/api/system/status" | jq -e '.status == "UP"' >/dev/null; then
+              ready=true
+              break
+            fi
+            sleep 5
+          done
+          if [ "$ready" != "true" ]; then
+            docker compose logs --tail 50
+            exit 1
+          fi
+
+          password=$(openssl rand -hex 24)
+          echo "::add-mask::$password"
+          curl -fsS -u admin:admin -X POST "$SONAR_HOST_URL/api/users/change_password" \
+            --data-urlencode login=admin --data-urlencode previousPassword=admin \
+            --data-urlencode "password=$password" >/dev/null
+          curl -fsS -u "admin:$password" -X POST "$SONAR_HOST_URL/api/projects/create" \
+            --data-urlencode project=mon-app-qualite \
+            --data-urlencode 'name=Mon Application Qualité' >/dev/null
+          SONAR_TOKEN=$(curl -fsS -u "admin:$password" -X POST "$SONAR_HOST_URL/api/user_tokens/generate" \
+            --data-urlencode name=ci-analysis --data-urlencode type=PROJECT_ANALYSIS_TOKEN \
+            --data-urlencode projectKey=mon-app-qualite | jq -er '.token')
+          echo "::add-mask::$SONAR_TOKEN"
+          export SONAR_TOKEN
+          mvn -B clean verify sonar:sonar -Dsonar.projectKey=mon-app-qualite -Dsonar.host.url="$SONAR_HOST_URL"
+
+      - name: Build and analyze with configured SonarQube
+        if: env.SONAR_HOST_URL != ''
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: mvn -B clean verify sonar:sonar -Dsonar.projectKey=mon-app-qualite -Dsonar.host.url="$SONAR_HOST_URL"
