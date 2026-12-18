@@ -14,6 +14,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
+      SONAR_MODE: ${{ github.event_name == 'push' && vars.SONAR_HOST_URL != '' && 'configured' || 'isolated' }}
       SONAR_HOST_URL: ${{ github.event_name == 'push' && vars.SONAR_HOST_URL || '' }}
     steps:
       - name: Checkout code
@@ -35,11 +36,11 @@ jobs:
           key: ${{ runner.os }}-sonar
 
       - name: Start isolated SonarQube
-        if: env.SONAR_HOST_URL == ''
+        if: env.SONAR_MODE == 'isolated'
         run: docker compose up -d
 
       - name: Build and analyze with isolated SonarQube
-        if: env.SONAR_HOST_URL == ''
+        if: env.SONAR_MODE == 'isolated'
         env:
           SONAR_HOST_URL: http://127.0.0.1:9000
         run: |
@@ -56,7 +57,7 @@ jobs:
             exit 1
           fi
 
-          password=$(openssl rand -hex 24)
+          password="$(openssl rand -hex 24)Az9!"
           echo "::add-mask::$password"
           curl -fsS -u admin:admin -X POST "$SONAR_HOST_URL/api/users/change_password" \
             --data-urlencode login=admin --data-urlencode previousPassword=admin \
@@ -72,7 +73,7 @@ jobs:
           mvn -B clean verify sonar:sonar -Dsonar.projectKey=mon-app-qualite -Dsonar.host.url="$SONAR_HOST_URL"
 
       - name: Build and analyze with configured SonarQube
-        if: env.SONAR_HOST_URL != ''
+        if: env.SONAR_MODE == 'configured'
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
         run: mvn -B clean verify sonar:sonar -Dsonar.projectKey=mon-app-qualite -Dsonar.host.url="$SONAR_HOST_URL"
